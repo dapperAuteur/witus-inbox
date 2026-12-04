@@ -3,9 +3,10 @@ import { z } from "zod";
 import { getDb } from "@/db";
 import { submissions } from "@/db/schema";
 import { getEnv } from "@/lib/env";
-import { signPayload, verifySignature } from "@/lib/hmac";
+import { verifySignature } from "@/lib/hmac";
 import { getSourceSecret } from "@/lib/ingest-sources";
 import { sendSms } from "@/lib/sms";
+import { forwardToTriage, triageHandoffConfig } from "@/lib/triage-handoff";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -138,47 +139,28 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
   // Fire-and-forget: hand the full submission to the WitUS Triage Agent. The
   // agent owns its own DB, so it needs the whole payload, not just an id.
-  // Skipped silently when either env var is unset (e.g. local dev). Runs via
-  // after() so a slow/failed triage call never delays or fails this response.
-  const triageUrl = getEnv().TRIAGE_START_URL;
-  const triageSecret = getEnv().TRIAGE_INGEST_SECRET;
-
-  if (triageUrl && triageSecret) {
+  // Runs via after() so a slow/failed triage call never delays or fails this
+  // response. Retries with backoff when it is safe to, and logs (never
+  // silently skips) when the settings are unset (lib/triage-handoff.ts).
+  const handoff = triageHandoffConfig(getEnv(), { submissionId, source });
+  if (handoff) {
+    const startBody = {
+      submissionId,
+      source,
+      formType: parsed.data.form_type,
+      submitterEmail: parsed.data.submitter_email ?? null,
+      submitterName: parsed.data.submitter_name ?? null,
+      payload: parsed.data.payload,
+      priority: parsed.data.priority,
+      receivedAt: new Date().toISOString(),
+      // Additive: the sending app's W3C trace context (left out when the
+      // sender didn't propagate one). The agent uses this to continue the
+      // distributed trace across the async hop.
+      traceparent: trace.traceparent,
+      tracestate: trace.tracestate,
+    };
     after(async () => {
-      try {
-        const body = JSON.stringify({
-          submissionId,
-          source,
-          formType: parsed.data.form_type,
-          submitterEmail: parsed.data.submitter_email ?? null,
-          submitterName: parsed.data.submitter_name ?? null,
-          payload: parsed.data.payload,
-          priority: parsed.data.priority,
-          receivedAt: new Date().toISOString(),
-          // Additive: the sending app's W3C trace context (null when the sender didn't propagate
-          // one). The agent uses this to continue the distributed trace across the async hop.
-          traceparent: trace.traceparent,
-          tracestate: trace.tracestate,
-        });
-        const { timestamp, signature } = signPayload(triageSecret, body);
-        const res = await fetch(triageUrl, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-triage-timestamp": timestamp,
-            "x-triage-signature": `sha256=${signature}`,
-          },
-          body,
-          cache: "no-store",
-        });
-        if (!res.ok) {
-          console.error("[triage] start webhook rejected status=%d", res.status);
-        }
-      } catch (err) {
-        // Error code only — never surface the URL or payload.
-        const code = err instanceof Error ? err.name : "UnknownError";
-        console.error("[triage] start webhook failed err=%s", code);
-      }
+      await forwardToTriage(handoff, startBody);
     });
   }
 

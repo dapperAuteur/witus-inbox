@@ -203,7 +203,9 @@ whoever registers the global tracer provider first wins, and Sentry is told to s
   `traceparent` headers, so a span started by a sending app (bam-landing-page, shop-witus, …)
   continues here as the same trace. `/api/ingest` additionally **persists the sender's
   `traceparent` + `tracestate` with the submission** (columns in [`db/schema.ts`](./db/schema.ts))
-  and **forwards them in the triage-agent start webhook**, so the *async* hop — submission now,
+  and **forwards them in the triage-agent start webhook** ([`lib/triage-handoff.ts`](./lib/triage-handoff.ts):
+  retried with backoff on network errors and 429/500/502/503, logged when its settings are unset),
+  so the *async* hop — submission now,
   triage run later — continues the same distributed trace. One waterfall from a form submit on the
   sending site to the triage agent's LLM calls.
 
