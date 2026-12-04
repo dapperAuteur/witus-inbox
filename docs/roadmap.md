@@ -3,7 +3,7 @@ app: witus-inbox
 name: WitUS Inbox
 stage: live
 url: https://inbox.witus.online
-updated: 2026-10-30
+updated: 2026-12-04
 ---
 
 # Roadmap
@@ -21,7 +21,7 @@ WitUS Inbox is deliberately narrow: one operator triaging signed webhook form su
 - Archive and unarchive, one at a time or in bulk; a reply from the submitter brings an archived thread back
 - Detail page: readable payload, status (new, in progress, replied, waiting, closed), reply composer sending through Mailgun
 - Inbound reply threading: submitter replies land in the history and reopen replied or closed items
-- Hand-off of new submissions to the WitUS Triage Agent when its URL and secret are set
+- Hand-off of new submissions to the WitUS Triage Agent when its URL and secret are set; retried with backoff on network errors and 429/500/502/503, logged when skipped, null fields left out (triage-agent task 21, W6)
 - Health check at `/api/health` with a real database query
 - Error monitoring with a scrubber that strips bodies, signatures, secrets and emails before anything leaves
 - Anonymous product analytics (PostHog, no identify, no replay) and distributed tracing (OpenTelemetry)
