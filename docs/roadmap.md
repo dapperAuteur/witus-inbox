@@ -3,7 +3,7 @@ app: witus-inbox
 name: WitUS Inbox
 stage: live
 url: https://inbox.witus.online
-updated: 2026-12-04
+updated: 2026-12-09
 ---
 
 # Roadmap
@@ -29,8 +29,11 @@ WitUS Inbox is deliberately narrow: one operator triaging signed webhook form su
 
 ## In progress
 - Close and delete messages: Close and Reopen buttons, closed items hidden from the default list, permanent Delete with a confirm page, on the detail page and in bulk (task 29)
+- Spam verdicts, phase 1 (branch `feat/spam-verdicts`, task 31): Likely spam, Spam, Not spam and Clear on a submission and in bulk, a Spam view, confirmed spam hidden from the default list, an append-only verdict history, and `/inbox/spam-report` with per-form counts, spam rates, signals and a counts-only CSV
 
 ## Next
+- Spam verdicts, phase 2: the WitUS Triage Agent posts its spam classification back as Likely spam through a signed endpoint (design in plan 03)
+- Spam verdicts, phase 3: after two to four weeks of marking, harden the ecosystem forms app by app from the spam report (honeypots, minimum time to submit, rate limits, reCAPTCHA thresholds), with senders passing signals in a reserved payload key (proposal in `docs/webhook-contract.md`; plan 03)
 - Generated Drizzle migrations with a baseline, then a migrate-on-merge workflow (witus post-deploy backlog P3)
 - `X-Witus-Contract-Version` header on the webhook contract, ahead of any contract v2
 - Tags on submissions, operator-defined
@@ -46,6 +49,7 @@ WitUS Inbox is deliberately narrow: one operator triaging signed webhook form su
 - Webhook contract v2: asymmetric signing, dedup id (v2, contract-change issue first)
 
 ## Blocked on
+- Spam verdicts reaching production: the schema SQL, then the merge (task 31)
 - Close and delete reaching production: merge of the bundle (task 29)
 - Confirming the high-priority text message arrives in production (task 25)
 - Triage Agent hand-off: its URL and secret set in Vercel (task 13)

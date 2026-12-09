@@ -17,6 +17,9 @@ Track E open-source launch prep. Final cut of v0.1.0 happens at the launch tag.
 - Archive and unarchive, one (detail page) or many (list checkboxes), plus an Archived view. New nullable column `submission.archived_at`; nothing is deleted, and an inbound submitter reply unarchives. Works without JavaScript (plain form posts to `POST /api/submissions/archive`, which also takes JSON).
 - Close, Reopen and Delete. The detail page has an Actions row at the top (Close or Reopen, Archive or Unarchive, Delete…); the list's bulk bar adds Close selected (Reopen selected in the Closed view) and Delete selected…. Delete is permanent and goes through a confirm page (`/inbox/delete`) that names each submission and its reply count; `POST /api/submissions/delete` requires `confirm=delete` and an `ADMIN_EMAIL` session, and removes the replies and the submission in one transaction. `POST /api/submissions/archive` also takes `action=close|reopen` (JSON: `{ ids, action }`; the original `{ ids, archived }` still works). No schema change.
 - `docs/deploy-vercel-neon.md`, Schema changes (production): how to apply a schema change by hand before merging it (`db:push` is deliberately not run from CI).
+- Spam verdicts. Mark a submission **Likely spam**, **Spam** or **Not spam**, or clear the verdict, on its page or in bulk from the list (`POST /api/submissions/spam`, form or JSON `{ ids, verdict, reason? }`, admin session only). Confirmed spam leaves the default and Archived views; likely spam stays with a badge; the new **Spam** chip (`view=spam`) shows both. Every change writes a row to the new append-only `spam_verdict_event` table (verdict, previous verdict, actor, role, source, optional reason). A verdict never replies, deletes or texts. New nullable columns `submission.spam_verdict`, `spam_verdict_by`, `spam_verdict_at` and enum types `spam_verdict`, `spam_verdict_source`: apply them before deploying (see `docs/deploy-vercel-neon.md`).
+- `/inbox/spam-report`: per app and form type counts (total, spam, likely spam, not spam, unjudged) and spam rate for a received-date range, plus link, blank-name, message-length, email-domain and received-via signals for spam against not spam, computed on read. `GET /api/inbox/spam-report?from=&to=` exports the per-form counts as CSV with no names, emails or message text.
+- The inbox CSV export gains a `spam_verdict` column (appended last). Permanent delete also removes the submission's verdict history, in the same transaction.
 
 ### Fixed
 
@@ -24,6 +27,7 @@ Track E open-source launch prep. Final cut of v0.1.0 happens at the launch tag.
 
 ### Changed
 
+- The default `/inbox` list, the Archived view and their CSV exports now leave out submissions marked **Spam**; the Spam chip shows them. Likely spam stays where it was, with a badge.
 - The default `/inbox` list (and the CSV export of it) now hides `closed` submissions, as it hides archived ones. A new **Closed** chip (`status=closed`) shows them, and the Status filter's "All, including Closed" (`status=any`) shows every status. The Status filter's empty option is now labeled "Open (hides Closed)".
 
 - `lib/mailgun.ts` and `lib/sms.ts` no longer fall back to dev-log when `VERCEL_ENV === "production"` and credentials are missing. They return `{ ok: false }` with a sanitized log line, so misconfigured production deploys surface a 502 in the UI instead of a false "Replied" state.

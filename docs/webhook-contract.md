@@ -198,6 +198,46 @@ If your inbox has the inbound route configured (see `docs/deploy-vercel-neon.md`
 
 This is opt-in. With `MAILGUN_WEBHOOK_SIGNING_KEY` unset, the inbox sends outbound replies normally and submitter replies fall through to whatever your `Reply-To` setup was previously (typically your DR archive Gmail). The inbox's `/api/inbound-email` route returns 503 for every request in that case, so Mailgun retries decay quickly.
 
+## Proposal, not shipped: sender spam signals in `payload._signals`
+
+> **Status:** proposal (2026-12-09). Nothing in the receiver reads this key yet, and senders should not start sending it until a release note says the Inbox does. It is written down now so that every app adds the same shape when its forms are hardened, instead of each inventing its own.
+
+**Why.** The Inbox can mark submissions spam and report spam rates per app and form (`/inbox/spam-report`), but it only sees what a sender forwards, and only the stored fields. The cheap anti-spam checks happen in the sending app: a honeypot field, how long the form was open, a reCAPTCHA or Turnstile score, a rate limiter. Today those results never reach the Inbox, so the report cannot say whether a check would have caught the spam that got through. Passing them in a fixed place lets the report compare them side by side with the operator's verdicts before a threshold is tightened.
+
+**No contract change.** `payload` is already any JSON object, so a sender that adds `_signals` today passes validation; the proposal reserves the key and fixes its shape. A later receiver release would read it into the spam report and stop showing it as an ordinary payload field.
+
+```json
+{
+  "form_type": "contact",
+  "submitter_email": "alice@example.com",
+  "payload": {
+    "message": "Hello",
+    "_signals": {
+      "v": 1,
+      "honeypot_filled": false,
+      "elapsed_ms": 8400,
+      "captcha": { "kind": "recaptcha-v3", "score": 0.9, "action": "contact_submit", "threshold": 0.5 },
+      "recent_from_client": 1
+    }
+  }
+}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `v` | integer, `1` | Shape version. A receiver ignores a version it does not know. |
+| `honeypot_filled` | boolean | A field people never see (hidden from view and from screen readers, `tabindex="-1"`, `autocomplete="off"`) had a value. |
+| `elapsed_ms` | integer, 0 to 86,400,000 | Time from the form being shown to it being submitted, measured by the server (a signed render timestamp in a hidden field), not by browser JavaScript alone. |
+| `captcha` | object | Only where the form already verifies a challenge: `kind` (`recaptcha-v3`, `turnstile`), `score` (0 to 1, reCAPTCHA only), `action`, and the `threshold` the sender used. |
+| `recent_from_client` | integer | How many submissions the sender saw from the same client in the last hour, counted by the sender's own rate limiter. The count only. |
+
+Rules:
+
+1. **Every field is optional**, and a receiver ignores fields it does not know. Keep the object under 1 KB.
+2. **Never put identifying data in it**: no IP address, user agent, device fingerprint, cookie, or hash of any of them. The count in `recent_from_client` is computed by the sender and sent as a number.
+3. **A sender that drops a submission** (for example, a filled honeypot answered with a fake success) keeps doing so; it does not forward the dropped row. Counting dropped rows, if it is wanted, is a separate per-app counter, not an Inbox submission.
+4. **Measure before blocking.** When a new check is added, send its result here for two to four weeks with the check in report-only mode, compare it with the operator's Spam and Not spam verdicts in the spam report, and only then let it refuse submissions.
+
 ## Versioning
 
 The contract is versioned by major-version repository tag. v0 (current) and v1 are wire-compatible. A v2 with a breaking change (for example, a new required header, or a payload-schema field promoted from optional to required) would ship with a 90-day deprecation window during which both versions are accepted, controlled by a `X-Witus-Contract-Version: 1` header that defaults to `1` when absent.
