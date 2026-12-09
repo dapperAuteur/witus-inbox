@@ -24,10 +24,17 @@ const CSV_HEADER = [
   "spam_verdict",
 ];
 
+/**
+ * Quote a CSV field. Names, emails and form types come from visitors (spam above all,
+ * now that the Spam view exports), so a value a spreadsheet would run as a formula
+ * (starting with = + - @, a tab or a carriage return) gets a leading apostrophe, as in
+ * the spam report's CSV. Ids, dates and payload_json never start with those.
+ */
 function csvField(value: unknown): string {
   if (value === null || value === undefined) return "";
   const s = typeof value === "string" ? value : String(value);
-  return `"${s.replace(/"/g, '""')}"`;
+  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return `"${safe.replace(/"/g, '""')}"`;
 }
 
 function isoDate(now: Date): string {

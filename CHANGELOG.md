@@ -23,6 +23,7 @@ Track E open-source launch prep. Final cut of v0.1.0 happens at the launch tag.
 
 ### Fixed
 
+- The inbox CSV export (`/api/inbox/export`) now puts an apostrophe before any value that starts with `=`, `+`, `-`, `@`, a tab or a carriage return, so a visitor's name or form type cannot run as a spreadsheet formula when the file is opened. The Spam view makes this export the place where hostile input collects. The spam report's CSV already did this.
 - "Sign in with WitUS" now links to an existing account with the same email (the owner's magic-link account) instead of failing with "That account is not linked." WitUS provider only, and only when the IdP asserts `email_verified: true`; an unverified WitUS email gets its own notice. See `lib/sso-linking.ts`.
 
 ### Changed
