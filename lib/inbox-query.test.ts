@@ -15,6 +15,7 @@ import {
   parseInboxQuery,
   serializeInboxQuery,
   toggle,
+  viewCondition,
 } from "./inbox-query";
 
 const dialect = new PgDialect();
@@ -119,6 +120,13 @@ describe("reading the URL", () => {
 });
 
 describe("writing the URL (bookmarkable views)", () => {
+  it("reads and writes the Spam view", () => {
+    const q = parseInboxQuery(new URLSearchParams("view=spam&kind=bug"));
+    expect(q.view).toBe("spam");
+    expect(serializeInboxQuery(q).toString()).toBe("view=spam&kind=bug");
+    expect(inboxHref(q, { view: "active" })).toBe("/inbox?kind=bug");
+  });
+
   it("round-trips", () => {
     const url = "view=archived&kind=bug&source=invest-witus&priority=high&status=new&q=acme&from=2026-10-01&sort=oldest&page=2";
     const q = parseInboxQuery(new URLSearchParams(url));
@@ -155,15 +163,34 @@ describe("writing the URL (bookmarkable views)", () => {
   });
 });
 
+const ACTIVE = `("submission"."archived_at" is null and "submission"."spam_verdict" is distinct from 'spam')`;
+
 describe("the SQL a view runs", () => {
   it("hides archived rows by default and shows only them in the Archived view", () => {
     expect(render(DEFAULT_QUERY).sql).toContain('"submission"."archived_at" is null');
     expect(render({ ...DEFAULT_QUERY, view: "archived" }).sql).toContain('"submission"."archived_at" is not null');
   });
 
+  it("hides confirmed spam from the default and Archived views, but keeps likely spam there", () => {
+    for (const view of ["active", "archived"] as const) {
+      const { sql } = render({ ...DEFAULT_QUERY, view });
+      expect(sql).toContain(`"submission"."spam_verdict" is distinct from 'spam'`);
+      // A NULL verdict (not judged) and likely_spam both pass "is distinct from 'spam'".
+      expect(sql).not.toContain("likely_spam");
+    }
+  });
+
+  it("shows spam and likely spam in the Spam view, archived or not", () => {
+    const { sql, params } = render({ ...DEFAULT_QUERY, view: "spam" });
+    expect(sql).toBe(`("submission"."spam_verdict" in ('spam', 'likely_spam') and "submission"."status" <> $1)`);
+    expect(sql).not.toContain("archived_at");
+    expect(params).toEqual(["closed"]);
+    expect(dialect.sqlToQuery(viewCondition("spam")).params).toEqual([]);
+  });
+
   it("hides closed rows by default; the Closed chip and status=any show them", () => {
     expect(render(DEFAULT_QUERY)).toMatchObject({
-      sql: '("submission"."archived_at" is null and "submission"."status" <> $1)',
+      sql: `(${ACTIVE} and "submission"."status" <> $1)`,
       params: ["closed"],
     });
     expect(render({ ...DEFAULT_QUERY, view: "archived" }).sql).toContain('"submission"."status" <> $1');
@@ -171,7 +198,7 @@ describe("the SQL a view runs", () => {
     expect(closed.sql).toContain('"submission"."status" = $1');
     expect(closed.sql).not.toContain("<>");
     expect(closed.params).toEqual(["closed"]);
-    expect(render({ ...DEFAULT_QUERY, status: "any" }).sql).toBe('"submission"."archived_at" is null');
+    expect(render({ ...DEFAULT_QUERY, status: "any" }).sql).toBe(ACTIVE);
     // A chip count leaves the status group out entirely, closed-hiding included.
     expect(render(DEFAULT_QUERY, "status").sql).not.toContain('"status"');
   });
@@ -204,6 +231,7 @@ describe("the SQL a view runs", () => {
     expect(render(q, "source").sql).not.toContain('"source" in');
     expect(render(q, "status").sql).not.toContain('"status" =');
     expect(render(q, "view").sql).not.toContain("archived_at");
+    expect(render(q, "view").sql).not.toContain("spam_verdict");
   });
 
   it("sorts with a stable tiebreak so pages never repeat or skip a row", () => {
