@@ -1,14 +1,14 @@
 import Link from "next/link";
-import { loadReportRows } from "@/lib/spam-report-data";
+import { loadFormCounts, loadReportRows } from "@/lib/spam-report-data";
 import {
   MAX_REPORT_ROWS,
   SMALL_SAMPLE,
   compareSignals,
-  countByForm,
   filterForm,
   parseReportRange,
   percent,
   totalCounts,
+  type FormCounts,
   type GroupSignals,
   type ReportRange,
   type ReportRow,
@@ -45,17 +45,18 @@ export default async function SpamReportPage({ searchParams }: { searchParams: S
   const source = sourceParam && SLUG.test(sourceParam) ? sourceParam : null;
   const form = formParam && formParam.length <= 120 ? formParam : null;
 
+  // The counts are one exact GROUP BY; only the signals read rows (capped).
+  let counts: FormCounts[] = [];
   let rows: ReportRow[] = [];
   let truncated = false;
   let failed = false;
   try {
-    ({ rows, truncated } = await loadReportRows(range));
+    [counts, { rows, truncated }] = await Promise.all([loadFormCounts(range), loadReportRows(range)]);
   } catch (err) {
     failed = true;
     console.error("[spam-report] query failed err=%s", err instanceof Error ? err.name : "UnknownError");
   }
 
-  const counts = countByForm(rows);
   const totals = totalCounts(counts);
   const judged = totals.spam + totals.likelySpam + totals.notSpam;
   const signalRows = filterForm(rows, source, form);
@@ -107,8 +108,8 @@ export default async function SpamReportPage({ searchParams }: { searchParams: S
       ) : null}
       {truncated ? (
         <p role="status" className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
-          This range holds more than {MAX_REPORT_ROWS.toLocaleString()} submissions; only the newest{" "}
-          {MAX_REPORT_ROWS.toLocaleString()} are counted. Narrow the range for exact numbers.
+          This range holds more than {MAX_REPORT_ROWS.toLocaleString()} submissions. The counts are exact; the signals
+          below use only the newest {MAX_REPORT_ROWS.toLocaleString()}. Narrow the range for signals over every row.
         </p>
       ) : null}
 

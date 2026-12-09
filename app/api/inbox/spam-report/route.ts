@@ -3,8 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { getEnv } from "@/lib/env";
 import { isAdminEmail } from "@/lib/delete";
-import { loadReportRows } from "@/lib/spam-report-data";
-import { countByForm, parseReportRange, reportCsv } from "@/lib/spam-report";
+import { loadFormCounts } from "@/lib/spam-report-data";
+import { parseReportRange, reportCsv } from "@/lib/spam-report";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -12,8 +12,10 @@ export const dynamic = "force-dynamic";
 /**
  * CSV of the spam report's per-form counts for `?from=&to=` (UTC, inclusive; default
  * the last 30 days). Counts only: no submitter names, emails, email domains or message
- * text, so the file can be shared while deciding which form to fix. proxy.ts limits
- * /api/inbox/* to the admin; the session check here is the second lock.
+ * text, so the file can be shared while deciding which form to fix. The counts come from
+ * one GROUP BY (loadFormCounts), so they are exact for any range and no name, email or
+ * payload is read to make them. proxy.ts limits /api/inbox/* to the admin; the session
+ * check here is the second lock.
  */
 export async function GET(request: NextRequest): Promise<Response> {
   const session = await getServerSession(authOptions);
@@ -25,9 +27,9 @@ export async function GET(request: NextRequest): Promise<Response> {
 
   let csv: string;
   try {
-    const { rows, truncated } = await loadReportRows(range);
-    csv = reportCsv(countByForm(rows), range);
-    console.log("[spam-report/export] from=%s to=%s rows=%d truncated=%s", range.from, range.to, rows.length, truncated);
+    const counts = await loadFormCounts(range);
+    csv = reportCsv(counts, range);
+    console.log("[spam-report/export] from=%s to=%s forms=%d", range.from, range.to, counts.length);
   } catch (err) {
     const code = err instanceof Error ? err.name : "UnknownError";
     console.error("[spam-report/export] query failed err=%s", code);

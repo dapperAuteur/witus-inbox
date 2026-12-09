@@ -7,9 +7,11 @@
 // URL parameters (all optional; defaults are omitted when writing a URL):
 //   view=archived          the Archived view (default: active, i.e. not archived)
 //   view=spam              the Spam view: everything marked spam or likely spam,
-//                          archived or not. Confirmed spam (spam_verdict = 'spam')
-//                          is in no other view; likely spam stays where it was too,
-//                          with a badge, until someone confirms it (lib/spam.ts).
+//                          archived or not (closed ones, as in every view, only with
+//                          status=closed or status=any). Confirmed spam
+//                          (spam_verdict = 'spam') is in no other view; likely spam
+//                          stays where it was too, with a badge, until someone
+//                          confirms it (lib/spam.ts).
 //   kind=bug|feature|question|waitlist   repeatable; natural "kind" chips (OR)
 //   source=<slug>          repeatable; one chip per ecosystem app (OR)
 //   form_type=<type>       repeatable; exact form types (OR)

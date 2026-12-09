@@ -20,6 +20,9 @@
 // There is no disposable-email-domain check: this repo has no such list, and adding one
 // is a dependency (or a list to keep current) that plans/03 weighs first.
 //
+// The counts (the table and the CSV) come from one GROUP BY in the database, exact for
+// any range and without reading a name, email or payload. Only the signals read rows,
+// at most MAX_REPORT_ROWS of them.
 // The CSV holds counts per form only: no names, emails, domains or message text.
 // Pure (no env, no db, no next/*) so lib/spam-report.test.ts can pin it.
 
@@ -105,6 +108,10 @@ function addVerdict(c: FormCounts, verdict: SpamVerdict | null): void {
   else c.unjudged += 1;
 }
 
+function byAppThenForm(a: FormCounts, b: FormCounts): number {
+  return a.source.localeCompare(b.source) || a.formType.localeCompare(b.formType);
+}
+
 /** One row per (source, form_type), sorted by app then form type. */
 export function countByForm(rows: readonly ReportRow[]): FormCounts[] {
   const byKey = new Map<string, FormCounts>();
@@ -119,7 +126,47 @@ export function countByForm(rows: readonly ReportRow[]): FormCounts[] {
   }
   const out = [...byKey.values()];
   for (const c of out) c.spamRate = spamRate(c.spam, c.total);
-  return out.sort((a, b) => a.source.localeCompare(b.source) || a.formType.localeCompare(b.formType));
+  return out.sort(byAppThenForm);
+}
+
+/**
+ * One row of the per-form count query (lib/spam-report-data.ts, loadFormCounts): the
+ * database counts every row in the range, with no cap, and reads no name, email or
+ * payload. Counts may arrive as strings (Postgres bigint over HTTP).
+ */
+export interface FormCountRow {
+  source: string;
+  formType: string;
+  total: number | string;
+  spam: number | string;
+  likelySpam: number | string;
+  notSpam: number | string;
+  unjudged: number | string;
+}
+
+function toCount(v: number | string): number {
+  const n = typeof v === "number" ? v : Number.parseInt(v, 10);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/** The count query's rows as FormCounts, with the spam rate, sorted by app then form type. */
+export function finishCounts(rows: readonly FormCountRow[]): FormCounts[] {
+  return rows
+    .map((r) => {
+      const c: FormCounts = {
+        source: r.source,
+        formType: r.formType,
+        total: toCount(r.total),
+        spam: toCount(r.spam),
+        likelySpam: toCount(r.likelySpam),
+        notSpam: toCount(r.notSpam),
+        unjudged: toCount(r.unjudged),
+        spamRate: null,
+      };
+      c.spamRate = spamRate(c.spam, c.total);
+      return c;
+    })
+    .sort(byAppThenForm);
 }
 
 /** The sum of every form's counts. */

@@ -6,6 +6,7 @@ import {
   csvField,
   emailDomain,
   filterForm,
+  finishCounts,
   isBlankName,
   linkCount,
   median,
@@ -163,6 +164,26 @@ describe("signals", () => {
     expect(filterForm(ROWS, "witus-online", "waitlist")).toHaveLength(2);
     expect(filterForm(ROWS, null, null)).toHaveLength(ROWS.length);
     expect(signalsFor([]).withLinks).toBeNull();
+  });
+});
+
+describe("counts from the database's GROUP BY", () => {
+  it("matches counting the rows in memory, with bigint strings read as numbers", () => {
+    const fromDb = countByForm(ROWS).map((c) => ({
+      source: c.source,
+      formType: c.formType,
+      total: String(c.total),
+      spam: String(c.spam),
+      likelySpam: c.likelySpam,
+      notSpam: String(c.notSpam),
+      unjudged: c.unjudged,
+    }));
+    expect(finishCounts([...fromDb].reverse())).toEqual(countByForm(ROWS));
+  });
+
+  it("has no rate for a form with no rows, and reads a bad count as zero", () => {
+    const [c] = finishCounts([{ source: "a", formType: "b", total: "0", spam: "x", likelySpam: 0, notSpam: 0, unjudged: 0 }]);
+    expect(c).toMatchObject({ total: 0, spam: 0, spamRate: null });
   });
 });
 
