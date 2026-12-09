@@ -6,6 +6,10 @@
 //
 // URL parameters (all optional; defaults are omitted when writing a URL):
 //   view=archived          the Archived view (default: active, i.e. not archived)
+//   view=spam              the Spam view: everything marked spam or likely spam,
+//                          archived or not. Confirmed spam (spam_verdict = 'spam')
+//                          is in no other view; likely spam stays where it was too,
+//                          with a badge, until someone confirms it (lib/spam.ts).
 //   kind=bug|feature|question|waitlist   repeatable; natural "kind" chips (OR)
 //   source=<slug>          repeatable; one chip per ecosystem app (OR)
 //   form_type=<type>       repeatable; exact form types (OR)
@@ -45,7 +49,8 @@ export const SORT_LABELS: Record<SortKey, string> = {
   source: "App (A to Z)",
   kind: "Form type (A to Z)",
 };
-export type View = "active" | "archived";
+export type View = "active" | "archived" | "spam";
+export const VIEWS: readonly View[] = ["active", "archived", "spam"];
 
 /**
  * The natural "kind" chips. `form_type` is free text chosen by each sending app, so
@@ -149,7 +154,7 @@ export function parseInboxQuery(params: RawParams): InboxQuery {
   const sortRaw = getOne(params, "sort");
 
   return {
-    view: getOne(params, "view") === "archived" ? "archived" : "active",
+    view: VIEWS.find((v) => v === getOne(params, "view")) ?? "active",
     kinds: pick(KIND_KEYS, getAll(params, "kind")),
     sources: dedupe(getAll(params, "source")).filter((s) => SLUG.test(s)),
     formTypes: dedupe(getAll(params, "form_type")).filter((t) => t.length <= MAX_FORM_TYPE_LENGTH),
@@ -166,7 +171,7 @@ export function parseInboxQuery(params: RawParams): InboxQuery {
 /** Write the view state to URL parameters, leaving out every default. */
 export function serializeInboxQuery(query: InboxQuery): URLSearchParams {
   const p = new URLSearchParams();
-  if (query.view === "archived") p.set("view", "archived");
+  if (query.view !== "active") p.set("view", query.view);
   for (const k of query.kinds) p.append("kind", k);
   for (const s of query.sources) p.append("source", s);
   for (const t of query.formTypes) p.append("form_type", t);
@@ -213,6 +218,20 @@ function escapeLike(s: string): string {
   return s.replace(/\\/g, "\\\\").replace(/[%_]/g, "\\$&");
 }
 
+/**
+ * The rows a view holds. Confirmed spam leaves the active and Archived views and
+ * lives only in the Spam view; likely spam (a suspicion) stays in its usual view
+ * and also shows in the Spam view. The literals are inline (no parameters) so the
+ * parameter numbers of the other groups do not move.
+ */
+export function viewCondition(view: View): SQL {
+  if (view === "spam") return sql`${submissions.spamVerdict} in ('spam', 'likely_spam')`;
+  const notSpam = sql`${submissions.spamVerdict} is distinct from 'spam'`;
+  return view === "archived"
+    ? sql`(${isNotNull(submissions.archivedAt)} and ${notSpam})`
+    : sql`(${isNull(submissions.archivedAt)} and ${notSpam})`;
+}
+
 /** SQL for "this row's form type falls under kind k". */
 export function kindCondition(k: KindKey): SQL {
   return sql`${submissions.formType} ~* ${KINDS[k].pattern}`;
@@ -228,9 +247,7 @@ export type FacetGroup = "view" | "kind" | "source" | "priority" | "status";
  */
 export function buildConditions(query: InboxQuery, omit?: FacetGroup): SQL[] {
   const c: SQL[] = [];
-  if (omit !== "view") {
-    c.push(query.view === "archived" ? isNotNull(submissions.archivedAt) : isNull(submissions.archivedAt));
-  }
+  if (omit !== "view") c.push(viewCondition(query.view));
   if (omit !== "kind" && query.kinds.length > 0) {
     const any = or(...query.kinds.map(kindCondition));
     if (any) c.push(any);

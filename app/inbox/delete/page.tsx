@@ -111,7 +111,8 @@ export default async function DeleteConfirmPage({ searchParams }: { searchParams
         This permanently removes {one ? "it" : "them"}
         {totalReplies > 0 ? `, with ${totalReplies} ${totalReplies === 1 ? "reply" : "replies"} of history,` : ""} from the
         database. It cannot be undone. To get {one ? "it" : "them"} out of the way and keep the record, use Close or
-        Archive instead.
+        Archive instead. If {one ? "it is" : "they are"} spam, mark {one ? "it" : "them"} Spam: that hides{" "}
+        {one ? "it" : "them"} too and keeps {one ? "it" : "them"} in the spam report, which counts only what is kept.
       </p>
 
       <ul aria-label="Submissions to delete" className="divide-y divide-slate-200 rounded-md border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">

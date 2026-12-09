@@ -20,6 +20,8 @@ const CSV_HEADER = [
   "payload_json",
   // Appended last (2026-10-29) so existing column positions do not move.
   "archived_at",
+  // Appended last (2026-12-09): likely_spam, spam, not_spam, or empty for not judged.
+  "spam_verdict",
 ];
 
 function csvField(value: unknown): string {
@@ -63,6 +65,7 @@ export async function GET(request: NextRequest): Promise<Response> {
     receivedAt: Date;
     payload: unknown;
     archivedAt: Date | null;
+    spamVerdict: string | null;
   }>;
   try {
     rows = await getDb()
@@ -77,6 +80,7 @@ export async function GET(request: NextRequest): Promise<Response> {
         receivedAt: submissions.receivedAt,
         payload: submissions.payload,
         archivedAt: submissions.archivedAt,
+        spamVerdict: submissions.spamVerdict,
       })
       .from(submissions)
       .where(whereFor(query))
@@ -102,6 +106,7 @@ export async function GET(request: NextRequest): Promise<Response> {
         csvField(row.receivedAt.toISOString()),
         csvField(JSON.stringify(row.payload ?? null)),
         csvField(row.archivedAt ? row.archivedAt.toISOString() : null),
+        csvField(row.spamVerdict),
       ].join(",")
     );
   }
