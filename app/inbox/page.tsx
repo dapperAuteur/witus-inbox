@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { and, asc, eq, isNotNull, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, sql, type SQL } from "drizzle-orm";
 import { getDb } from "@/db";
 import { submissions } from "@/db/schema";
 import { listConfiguredSourceSlugs } from "@/lib/ingest-sources";
@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { BUTTON_DANGER_OUTLINE } from "@/components/ui/classes";
 import { getWitusEndSessionUrl } from "@/lib/env";
 import { archiveNotice } from "@/lib/archive";
+import { VERDICT_LABELS, verdictNotice, type SpamVerdict } from "@/lib/spam";
 import {
   KINDS,
   KIND_KEYS,
@@ -26,6 +27,7 @@ import {
   parseInboxQuery,
   serializeInboxQuery,
   toggle,
+  viewCondition,
   whereFor,
   type InboxQuery,
   type KindKey,
@@ -57,12 +59,13 @@ interface Facets {
   fresh: number;
   closed: number;
   archived: number;
+  spam: number;
 }
 
 export default async function InboxPage({ searchParams }: { searchParams: SearchParams }) {
   const sp = await searchParams;
   const query = parseInboxQuery(sp);
-  const notice = archiveNotice(sp.done, sp.n);
+  const notice = archiveNotice(sp.done, sp.n) ?? verdictNotice(sp.done, sp.n);
   const db = getDb();
 
   // Facet options: the configured ecosystem allowlist plus whatever the DB has seen,
@@ -102,6 +105,7 @@ export default async function InboxPage({ searchParams }: { searchParams: Search
     priority: "normal" | "high";
     receivedAt: Date;
     archivedAt: Date | null;
+    spamVerdict: SpamVerdict | null;
   }> = [];
   let total = 0;
   let queryError: string | null = null;
@@ -119,6 +123,7 @@ export default async function InboxPage({ searchParams }: { searchParams: Search
           priority: submissions.priority,
           receivedAt: submissions.receivedAt,
           archivedAt: submissions.archivedAt,
+          spamVerdict: submissions.spamVerdict,
         })
         .from(submissions)
         .where(where)
@@ -138,7 +143,7 @@ export default async function InboxPage({ searchParams }: { searchParams: Search
   // beside a chip is what clicking it would show (see buildConditions).
   let facets: Facets | null = null;
   try {
-    const [kindRow, sourceRows, high, fresh, closed, archived] = await Promise.all([
+    const [kindRow, sourceRows, high, fresh, closed, archived, spam] = await Promise.all([
       db
         .select(
           Object.fromEntries(
@@ -155,7 +160,9 @@ export default async function InboxPage({ searchParams }: { searchParams: Search
       db.select({ n: COUNT }).from(submissions).where(both(whereFor(view, "priority"), eq(submissions.priority, "high"))),
       db.select({ n: COUNT }).from(submissions).where(both(whereFor(view, "status"), eq(submissions.status, "new"))),
       db.select({ n: COUNT }).from(submissions).where(both(whereFor(view, "status"), eq(submissions.status, "closed"))),
-      db.select({ n: COUNT }).from(submissions).where(both(whereFor(view, "view"), isNotNull(submissions.archivedAt))),
+      // Archived and Spam: what each view would show with every other filter kept.
+      db.select({ n: COUNT }).from(submissions).where(both(whereFor(view, "view"), viewCondition("archived"))),
+      db.select({ n: COUNT }).from(submissions).where(both(whereFor(view, "view"), viewCondition("spam"))),
     ]);
     facets = {
       kinds: kindRow[0] as Record<KindKey, number>,
@@ -164,6 +171,7 @@ export default async function InboxPage({ searchParams }: { searchParams: Search
       fresh: fresh[0].n,
       closed: closed[0].n,
       archived: archived[0].n,
+      spam: spam[0].n,
     };
   } catch (err) {
     console.error("[inbox] chip counts failed err=%s", err instanceof Error ? err.name : "UnknownError");
@@ -176,18 +184,24 @@ export default async function InboxPage({ searchParams }: { searchParams: Search
   const exportQs = serializeInboxQuery({ ...view, page: 1 }).toString();
   const exportHref = `/api/inbox/export${exportQs ? `?${exportQs}` : ""}`;
   const archivedView = view.view === "archived";
+  const spamView = view.view === "spam";
   const highOn = view.priorities.length === 1 && view.priorities[0] === "high";
   const closedView = view.status === "closed";
 
   return (
     <main id="main" className="mx-auto w-full max-w-4xl px-4 py-6 sm:py-10">
       <header className="mb-6 flex flex-wrap items-start justify-between gap-3">
-        <h1 className="text-2xl font-semibold tracking-tight">{archivedView ? "Inbox: Archived" : "Inbox"}</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">
+          {archivedView ? "Inbox: Archived" : spamView ? "Inbox: Spam" : "Inbox"}
+        </h1>
         <div className="flex flex-col items-end gap-2 text-right">
           <div className="flex items-center gap-3">
             <span className="text-xs text-slate-500 dark:text-slate-400">
               {total} {total === 1 ? "row" : "rows"}
             </span>
+            <Link href="/inbox/spam-report" className="text-xs text-sky-700 underline hover:text-sky-900 dark:text-sky-400 dark:hover:text-sky-300">
+              Spam report
+            </Link>
             {/* "Sign out" ends only this app's session (BAM, 2026-10-29, witus task 128 option (b)). */}
             <SignOutButton />
           </div>
@@ -210,6 +224,12 @@ export default async function InboxPage({ searchParams }: { searchParams: Search
             on={archivedView}
             label="Archived"
             count={facets?.archived}
+          />
+          <Chip
+            href={inboxHref(view, { view: spamView ? "active" : "spam" })}
+            on={spamView}
+            label="Spam"
+            count={facets?.spam}
           />
           <Chip
             href={inboxHref(view, { priorities: highOn ? [] : ["high"] })}
@@ -261,7 +281,8 @@ export default async function InboxPage({ searchParams }: { searchParams: Search
         <p className="text-[11px] text-slate-400">
           Kinds are matched by form type name. Chips in different rows combine (Bugs and one app shows that
           app&apos;s bugs); counts show what each chip would add. Dashed apps have no submissions yet. Closed
-          submissions are hidden unless the Closed chip is on or Status is set to include them.
+          submissions are hidden unless the Closed chip is on or Status is set to include them. Rows marked
+          spam are hidden too; the Spam chip shows them with the likely spam.
           {hasFilters(view) ? (
             <>
               {" "}
@@ -275,7 +296,7 @@ export default async function InboxPage({ searchParams }: { searchParams: Search
 
       <form method="get" className="mb-6 space-y-4 rounded-md border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
         {/* The chips above own these; carry them so Apply does not drop them. */}
-        {archivedView ? <input type="hidden" name="view" value="archived" /> : null}
+        {view.view !== "active" ? <input type="hidden" name="view" value={view.view} /> : null}
         {view.kinds.map((k) => <input key={`k-${k}`} type="hidden" name="kind" value={k} />)}
         {view.sources.map((s) => <input key={`s-${s}`} type="hidden" name="source" value={s} />)}
         {view.priorities.map((p) => <input key={`p-${p}`} type="hidden" name="priority" value={p} />)}
@@ -334,7 +355,7 @@ export default async function InboxPage({ searchParams }: { searchParams: Search
         </details>
 
         <div className="flex flex-wrap items-center justify-end gap-2">
-          <Link href={archivedView ? "/inbox?view=archived" : "/inbox"} className={BUTTON_GHOST}>
+          <Link href={view.view !== "active" ? `/inbox?view=${view.view}` : "/inbox"} className={BUTTON_GHOST}>
             Reset
           </Link>
           <a href={exportHref} className={BUTTON_OUTLINE}>
@@ -362,6 +383,8 @@ export default async function InboxPage({ searchParams }: { searchParams: Search
             </>
           ) : archivedView ? (
             "Nothing archived matches the current filter."
+          ) : spamView ? (
+            "Nothing marked spam or likely spam matches the current filter."
           ) : closedView ? (
             "No closed submissions match the current filter."
           ) : (
@@ -371,12 +394,13 @@ export default async function InboxPage({ searchParams }: { searchParams: Search
       ) : (
         <form id="bulk" method="post" action="/api/submissions/archive">
           <input type="hidden" name="return" value={currentHref} />
-          {/* One form, three ways out: Close/Reopen and Archive/Unarchive post to the
-              archive route; Delete selected sends the ticked ids to the confirm page as a
-              GET (formAction), which names them before anything is removed. */}
+          {/* One form, four ways out: Close/Reopen and Archive/Unarchive post to the
+              archive route; the spam buttons post to the spam route (formAction); Delete
+              selected sends the ticked ids to the confirm page as a GET (formAction),
+              which names them before anything is removed. */}
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <SelectAllCheckbox formId="bulk" />
-            <div role="group" aria-label="With selected" className="flex flex-wrap items-center gap-2">
+            <div role="group" aria-label="With selected" className="flex flex-wrap items-center justify-end gap-2">
               <button type="submit" name="action" value={closedView ? "reopen" : "close"} className={BUTTON_OUTLINE}>
                 {closedView ? "Reopen selected" : "Close selected"}
               </button>
@@ -387,6 +411,23 @@ export default async function InboxPage({ searchParams }: { searchParams: Search
                 Delete selected…
               </button>
             </div>
+          </div>
+          {/* Spam verdicts: a label only. Never replies, deletes or texts; Not spam or
+              Clear undoes it, and every change is kept in the submission's history. */}
+          <div role="group" aria-label="Spam verdict for selected" className="mb-2 flex flex-wrap items-center justify-end gap-2">
+            <span className="text-xs text-slate-500 dark:text-slate-400">Mark selected:</span>
+            <button type="submit" formAction="/api/submissions/spam" name="verdict" value="likely_spam" className={BUTTON_OUTLINE}>
+              Likely spam
+            </button>
+            <button type="submit" formAction="/api/submissions/spam" name="verdict" value="spam" className={BUTTON_OUTLINE}>
+              Spam
+            </button>
+            <button type="submit" formAction="/api/submissions/spam" name="verdict" value="not_spam" className={BUTTON_OUTLINE}>
+              Not spam
+            </button>
+            <button type="submit" formAction="/api/submissions/spam" name="verdict" value="clear" className={BUTTON_GHOST}>
+              Clear verdict
+            </button>
           </div>
           <ul className="divide-y divide-slate-200 rounded-md border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
             {rows.map((row) => {
@@ -410,6 +451,9 @@ export default async function InboxPage({ searchParams }: { searchParams: Search
                       <StatusBadge status={row.status} />
                       {row.priority === "high" ? <Badge tone="red">High</Badge> : null}
                       {row.archivedAt ? <Badge tone="muted">Archived</Badge> : null}
+                      {row.spamVerdict === "spam" || row.spamVerdict === "likely_spam" ? (
+                        <Badge tone={row.spamVerdict === "spam" ? "red" : "amber"}>{VERDICT_LABELS[row.spamVerdict]}</Badge>
+                      ) : null}
                       <span className="font-mono text-xs text-slate-500">{row.source}</span>
                       <span className="text-xs text-slate-400">·</span>
                       <span className="font-mono text-xs text-slate-500">{row.formType}</span>

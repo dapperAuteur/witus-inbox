@@ -7,6 +7,7 @@ import {
   jsonb,
   primaryKey,
   integer,
+  index,
 } from "drizzle-orm/pg-core";
 import type { AdapterAccount } from "next-auth/adapters";
 
@@ -34,6 +35,28 @@ export const replyDirection = pgEnum("reply_direction", [
   "inbound",
 ]);
 
+/**
+ * The operator's spam call on a submission (added 2026-12-09). NULL on the
+ * submission means nobody has judged it yet. `likely_spam` stays in the default
+ * list with a badge until someone confirms it; `spam` leaves the default list for
+ * the Spam view. Nothing is deleted, replied to or texted because of a verdict.
+ */
+export const spamVerdict = pgEnum("spam_verdict", [
+  "likely_spam",
+  "spam",
+  "not_spam",
+]);
+
+/**
+ * Where a verdict came from. `inbox-ui` is the operator's buttons (phase 1).
+ * `triage-agent` is reserved for the WitUS Triage Agent posting its spam
+ * classification back as `likely_spam` (phase 2, plans/03, not built yet).
+ */
+export const spamVerdictSource = pgEnum("spam_verdict_source", [
+  "inbox-ui",
+  "triage-agent",
+]);
+
 export const submissions = pgTable("submission", {
   id: uuid("id").defaultRandom().primaryKey(),
   source: text("source").notNull(),
@@ -59,7 +82,43 @@ export const submissions = pgTable("submission", {
   // unarchiving sets this back to NULL. An inbound reply from the submitter also
   // clears it (app/api/inbound-email), so an archived thread resurfaces.
   archivedAt: timestamp("archived_at", { withTimezone: true }),
+  // The current spam verdict and who set it when (lib/spam.ts). All three are
+  // NULL until someone judges the row, and go back to NULL on Clear. The full
+  // history, including every Clear, is in spam_verdict_event.
+  spamVerdict: spamVerdict("spam_verdict"),
+  spamVerdictBy: text("spam_verdict_by"),
+  spamVerdictAt: timestamp("spam_verdict_at", { withTimezone: true }),
 });
+
+/**
+ * Append-only history of every spam verdict change: one row per change, never
+ * updated. `verdict` NULL means the verdict was cleared. The app only inserts
+ * here; rows go away only with their submission (permanent delete), which is why
+ * the report asks the operator to mark spam rather than delete it.
+ */
+export const spamVerdictEvents = pgTable(
+  "spam_verdict_event",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    submissionId: uuid("submission_id")
+      .notNull()
+      .references(() => submissions.id, { onDelete: "cascade" }),
+    verdict: spamVerdict("verdict"),
+    previousVerdict: spamVerdict("previous_verdict"),
+    /** The signed-in operator's email, or the agent's name for `triage-agent`. */
+    actor: text("actor").notNull(),
+    /** `admin` for the Inbox operator; `agent` is reserved for phase 2. */
+    role: text("role").notNull(),
+    source: spamVerdictSource("source").notNull(),
+    reason: text("reason"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    index("spam_verdict_event_submission_id_idx").on(t.submissionId, t.createdAt),
+  ]
+);
 
 export const replies = pgTable("reply", {
   id: uuid("id").defaultRandom().primaryKey(),

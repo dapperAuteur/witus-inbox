@@ -227,17 +227,68 @@ This repo has no migration files yet: `npm run db:push` (drizzle-kit push) compa
 From a checkout of the branch that changes the schema:
 
 ```bash
-# The direct (unpooled) string for Inbox's production Neon branch, never pasted into a terminal:
-export STORAGE_DATABASE_URL_UNPOOLED="$(neon connection-string --project-id <inbox project id>)"
+# drizzle.config.ts reads STORAGE_DATABASE_URL_UNPOOLED from .env.local by itself,
+# so nothing is exported or pasted. Make sure .env.local holds the PRODUCTION direct string.
 npm run db:push        # read the statements it prints before you confirm
-unset STORAGE_DATABASE_URL_UNPOOLED
 ```
 
-`neon projects list` shows the project id. `neon connection-string` prints the direct string unless `--pooled` is passed; if your CLI differs, take the string from the Neon console (**Connect**, pooling off). `vercel env pull .env.production.local --environment=production` works too when the variable is not marked Sensitive. Note that `drizzle.config.ts` also loads `.env.local`, but a variable already exported in the shell wins.
+Do not build the connection string on the command line (for example `export STORAGE_DATABASE_URL_UNPOOLED="$(neon connection-string ...)"`): if the lookup fails, for instance because the Neon CLI is signed in to another organization, the shell can print the URL, password included. Keep the direct string in `.env.local` (from the Neon console, **Connect**, pooling off, or `vercel env pull .env.production.local --environment=production` when the variable is not marked Sensitive). A variable already exported in the shell wins over `.env.local`.
 
 Expected output for the 2026-10-29 change: one `ALTER TABLE "submission" ADD COLUMN "archived_at" timestamp with time zone;`. Check it read-only afterwards with `select count(*) from submission where archived_at is not null;` (0 until something is archived). Running it again prints "No changes detected".
 
 The 2026-10-30 change (Close, Reopen, permanent Delete) has **no schema change**: `closed` was already a `submission_status` value, and the delete route removes the submission's `reply` rows itself, in the same transaction, so it does not depend on the foreign key's `ON DELETE CASCADE` being present. `npm run db:push` from that branch prints "No changes detected" once the 2026-10-29 `archived_at` column is in; if it prints the `archived_at` statement instead, that earlier step was never run, and `/inbox` errors until it is.
+
+#### 2026-12-09: spam verdicts (additive, run before merging `feat/spam-verdicts`)
+
+The branch adds two enum types (`spam_verdict`: `likely_spam`, `spam`, `not_spam`; `spam_verdict_source`: `inbox-ui`, `triage-agent`), three nullable columns on `submission` (`spam_verdict`, `spam_verdict_by`, `spam_verdict_at`) and an append-only table `spam_verdict_event` with one index. Nothing existing changes. The code on `main` before the merge does not read any of it, so it can run first; it **must** run first, because the branch's `/inbox` reads `spam_verdict` and answers with an error until the column exists.
+
+Either way below gives the same schema (checked on 2026-12-09 against a local Postgres: the SQL's result and `drizzle-kit export` of `db/schema.ts` dump identically).
+
+**A. `npm run db:push`** from a checkout of the branch, as above. Expected statements, in some order: two `CREATE TYPE`, three `ALTER TABLE "submission" ADD COLUMN ...`, one `CREATE TABLE "spam_verdict_event"`, one `ALTER TABLE ... ADD CONSTRAINT "spam_verdict_event_submission_id_submission_id_fk" ... ON DELETE cascade`, one `CREATE INDEX "spam_verdict_event_submission_id_idx"`. Anything else (a `DROP`, or the `archived_at` statement) means production differs from `db/schema.ts` in another way: stop and find out why before confirming.
+
+**B. Plain SQL with `psql`**, the same statements made safe to run twice, in one transaction. The direct string is read from `.env.local` by Node, never typed:
+
+```bash
+DB="$(node -e 'process.loadEnvFile(".env.local"); process.stdout.write(process.env.STORAGE_DATABASE_URL_UNPOOLED)')"
+psql "$DB" -v ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+DO $$ BEGIN
+  IF to_regtype('public.spam_verdict') IS NULL THEN
+    CREATE TYPE "public"."spam_verdict" AS ENUM('likely_spam', 'spam', 'not_spam');
+  END IF;
+  IF to_regtype('public.spam_verdict_source') IS NULL THEN
+    CREATE TYPE "public"."spam_verdict_source" AS ENUM('inbox-ui', 'triage-agent');
+  END IF;
+END $$;
+ALTER TABLE "submission" ADD COLUMN IF NOT EXISTS "spam_verdict" "spam_verdict";
+ALTER TABLE "submission" ADD COLUMN IF NOT EXISTS "spam_verdict_by" text;
+ALTER TABLE "submission" ADD COLUMN IF NOT EXISTS "spam_verdict_at" timestamp with time zone;
+CREATE TABLE IF NOT EXISTS "spam_verdict_event" (
+  "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+  "submission_id" uuid NOT NULL,
+  "verdict" "spam_verdict",
+  "previous_verdict" "spam_verdict",
+  "actor" text NOT NULL,
+  "role" text NOT NULL,
+  "source" "spam_verdict_source" NOT NULL,
+  "reason" text,
+  "created_at" timestamp with time zone DEFAULT now() NOT NULL,
+  CONSTRAINT "spam_verdict_event_submission_id_submission_id_fk"
+    FOREIGN KEY ("submission_id") REFERENCES "public"."submission"("id") ON DELETE cascade ON UPDATE no action
+);
+CREATE INDEX IF NOT EXISTS "spam_verdict_event_submission_id_idx"
+  ON "spam_verdict_event" USING btree ("submission_id", "created_at");
+COMMIT;
+SQL
+unset DB
+```
+
+Check it read-only afterwards: `select count(*) from submission where spam_verdict is not null;` is 0 until someone marks a row, and `select count(*) from spam_verdict_event;` is 0 too. `npm run db:push` from the branch then prints "No changes detected".
+
+**To back it out:** revert the merge first and let that deploy finish (the branch's pages read these columns), then drop in the reverse order: `DROP TABLE IF EXISTS "spam_verdict_event"; ALTER TABLE "submission" DROP COLUMN IF EXISTS "spam_verdict_at", DROP COLUMN IF EXISTS "spam_verdict_by", DROP COLUMN IF EXISTS "spam_verdict";` then `DROP TYPE IF EXISTS "public"."spam_verdict_source"; DROP TYPE IF EXISTS "public"."spam_verdict";`. That discards every verdict and its history, so export them first if they matter (`\copy (select * from spam_verdict_event) to 'events.csv' csv header`).
+
+**Why no migrate workflow for this change:** the post-deploy automation rule wants a merge-to-main workflow for every migration, but this repo has no migration history. A workflow that ran `drizzle-kit push` unattended could drop a column, and generated migrations need a baseline `0000` that matches production first (backlog item P3 above). Until that baseline lands, schema changes stay manual and are written up here.
 
 ---
 

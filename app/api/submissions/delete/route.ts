@@ -3,7 +3,7 @@ import { inArray } from "drizzle-orm";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { getDb } from "@/db";
-import { replies, submissions } from "@/db/schema";
+import { replies, spamVerdictEvents, submissions } from "@/db/schema";
 import { getEnv } from "@/lib/env";
 import { isSameOrigin, returnUrlWithNotice } from "@/lib/archive";
 import { isAdminEmail, listReturnPath, parseDeleteForm, parseDeleteJson, type DeleteRequest } from "@/lib/delete";
@@ -12,7 +12,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * Permanently delete one or many submissions and their reply history. Reached from
+ * Permanently delete one or many submissions, their reply history and their spam
+ * verdict history. Reached from
  * the confirm page at /inbox/delete, which names every item first; the body must
  * carry `confirm=delete`. Cannot be undone: Close or Archive hide an item and keep it.
  *
@@ -53,11 +54,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
   let count = 0;
   try {
-    // One transaction (neon-http batch): the reply rows go first, so the delete does
-    // not depend on the database having the ON DELETE CASCADE that db/schema.ts declares.
+    // One transaction (neon-http batch): the reply rows and the spam verdict history go
+    // first, so the delete does not depend on the database having the ON DELETE CASCADE
+    // that db/schema.ts declares.
     const db = getDb();
-    const [, deleted] = await db.batch([
+    const [, , deleted] = await db.batch([
       db.delete(replies).where(inArray(replies.submissionId, parsed.ids)),
+      db.delete(spamVerdictEvents).where(inArray(spamVerdictEvents.submissionId, parsed.ids)),
       db.delete(submissions).where(inArray(submissions.id, parsed.ids)).returning({ id: submissions.id }),
     ]);
     count = deleted.length;

@@ -1,8 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { asc, eq } from "drizzle-orm";
+import { asc, desc, eq } from "drizzle-orm";
 import { getDb } from "@/db";
-import { replies, submissions } from "@/db/schema";
+import { replies, spamVerdictEvents, submissions } from "@/db/schema";
 import { PayloadRenderer } from "@/components/PayloadRenderer";
 import { ReplyComposer } from "@/components/ReplyComposer";
 import { StatusBadge, type SubmissionStatus } from "@/components/StatusBadge";
@@ -10,6 +10,7 @@ import { StatusControl } from "@/components/StatusControl";
 import { Badge } from "@/components/ui/badge";
 import { BUTTON_DANGER_OUTLINE, BUTTON_OUTLINE } from "@/components/ui/classes";
 import { detailNotice } from "@/lib/archive";
+import { MAX_REASON_LENGTH, SPAM_VERDICTS, VERDICT_LABELS, verdictDetailNotice, type SpamVerdict } from "@/lib/spam";
 
 export const dynamic = "force-dynamic";
 
@@ -24,7 +25,7 @@ export default async function SubmissionDetailPage({
 }) {
   const { id } = await params;
   const sp = await searchParams;
-  const notice = detailNotice(sp.done);
+  const notice = detailNotice(sp.done) ?? verdictDetailNotice(sp.done, sp.n);
   if (!UUID.test(id)) notFound();
 
   const db = getDb();
@@ -41,6 +42,9 @@ export default async function SubmissionDetailPage({
         priority: "normal" | "high";
         receivedAt: Date;
         archivedAt: Date | null;
+        spamVerdict: SpamVerdict | null;
+        spamVerdictBy: string | null;
+        spamVerdictAt: Date | null;
       }
     | undefined;
 
@@ -57,6 +61,9 @@ export default async function SubmissionDetailPage({
         priority: submissions.priority,
         receivedAt: submissions.receivedAt,
         archivedAt: submissions.archivedAt,
+        spamVerdict: submissions.spamVerdict,
+        spamVerdictBy: submissions.spamVerdictBy,
+        spamVerdictAt: submissions.spamVerdictAt,
       })
       .from(submissions)
       .where(eq(submissions.id, id))
@@ -95,14 +102,49 @@ export default async function SubmissionDetailPage({
     // Render the detail without history rather than failing the page.
   }
 
+  // The spam verdict's history, newest first (spam_verdict_event is append-only).
+  let verdictHistory: Array<{
+    id: string;
+    verdict: SpamVerdict | null;
+    previousVerdict: SpamVerdict | null;
+    actor: string;
+    source: string;
+    reason: string | null;
+    createdAt: Date;
+  }> = [];
+  try {
+    verdictHistory = await db
+      .select({
+        id: spamVerdictEvents.id,
+        verdict: spamVerdictEvents.verdict,
+        previousVerdict: spamVerdictEvents.previousVerdict,
+        actor: spamVerdictEvents.actor,
+        source: spamVerdictEvents.source,
+        reason: spamVerdictEvents.reason,
+        createdAt: spamVerdictEvents.createdAt,
+      })
+      .from(spamVerdictEvents)
+      .where(eq(spamVerdictEvents.submissionId, id))
+      .orderBy(desc(spamVerdictEvents.createdAt))
+      .limit(20);
+  } catch (err) {
+    const code = err instanceof Error ? err.name : "UnknownError";
+    console.error("[inbox/detail] verdict history load failed id=%s err=%s", id, code);
+  }
+
+  const backHref =
+    submission.spamVerdict === "spam" ? "/inbox?view=spam" : submission.archivedAt ? "/inbox?view=archived" : "/inbox";
+  const backLabel = submission.spamVerdict === "spam" ? "Spam" : submission.archivedAt ? "Archived" : "inbox";
+  const verdictLabel = (v: SpamVerdict | null) => (v ? VERDICT_LABELS[v] : "Not judged");
+
   return (
     <main id="main" className="mx-auto w-full max-w-3xl space-y-6 px-4 py-6 sm:py-10">
       <nav className="text-sm">
         <Link
-          href={submission.archivedAt ? "/inbox?view=archived" : "/inbox"}
+          href={backHref}
           className="text-sky-600 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 dark:text-sky-400"
         >
-          ← Back to {submission.archivedAt ? "Archived" : "inbox"}
+          ← Back to {backLabel}
         </Link>
       </nav>
 
@@ -117,6 +159,11 @@ export default async function SubmissionDetailPage({
           <StatusBadge status={submission.status} />
           {submission.priority === "high" ? <Badge tone="red">High</Badge> : null}
           {submission.archivedAt ? <Badge tone="muted">Archived</Badge> : null}
+          {submission.spamVerdict ? (
+            <Badge tone={submission.spamVerdict === "spam" ? "red" : submission.spamVerdict === "likely_spam" ? "amber" : "emerald"}>
+              {VERDICT_LABELS[submission.spamVerdict]}
+            </Badge>
+          ) : null}
           <span className="font-mono text-xs text-slate-500">{submission.source}</span>
           <span className="text-xs text-slate-400">·</span>
           <span className="font-mono text-xs text-slate-500">{submission.formType}</span>
@@ -172,6 +219,84 @@ export default async function SubmissionDetailPage({
           under Archived. Both keep the record and can be undone. Delete removes it for good, after a confirm step.
           {submission.archivedAt ? ` Archived ${submission.archivedAt.toLocaleString()}.` : ""}
         </p>
+      </section>
+
+      {/* Spam verdict: a label for the spam report (app/inbox/spam-report). Plain form
+          posts to app/api/submissions/spam, 303 back here. Never replies, deletes or texts. */}
+      <section aria-labelledby="spam-heading" className="rounded-md border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+        <h2 id="spam-heading" className="mb-3 text-sm font-semibold uppercase tracking-wide text-slate-500">
+          Spam
+        </h2>
+        <p className="mb-3 text-sm text-slate-700 dark:text-slate-200">
+          {submission.spamVerdict ? (
+            <>
+              Marked <strong>{VERDICT_LABELS[submission.spamVerdict]}</strong>
+              {submission.spamVerdictBy ? <> by <span className="font-mono text-xs">{submission.spamVerdictBy}</span></> : null}
+              {submission.spamVerdictAt ? <>, {submission.spamVerdictAt.toLocaleString()}</> : null}.
+            </>
+          ) : (
+            "Not judged yet."
+          )}
+        </p>
+        <form method="post" action="/api/submissions/spam" className="space-y-3">
+          <input type="hidden" name="id" value={submission.id} />
+          <input type="hidden" name="return" value={`/inbox/${submission.id}`} />
+          <label className="block space-y-1">
+            <span className="block text-xs font-medium uppercase tracking-wide text-slate-500">Reason (optional)</span>
+            <input
+              type="text"
+              name="reason"
+              maxLength={MAX_REASON_LENGTH}
+              placeholder="For example: link farm, no real question"
+              className="block w-full min-h-11 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-50"
+            />
+          </label>
+          <div role="group" aria-label="Spam verdict" className="flex flex-wrap items-center gap-2">
+            {SPAM_VERDICTS.map((v) => {
+              const current = submission.spamVerdict === v;
+              return (
+                <button
+                  key={v}
+                  type="submit"
+                  name="verdict"
+                  value={v}
+                  aria-pressed={current}
+                  className={`${BUTTON_OUTLINE} ${current ? "border-sky-600 ring-1 ring-sky-600" : ""}`}
+                >
+                  {current ? <span aria-hidden="true">✓&nbsp;</span> : null}
+                  {VERDICT_LABELS[v]}
+                </button>
+              );
+            })}
+            {submission.spamVerdict ? (
+              <button type="submit" name="verdict" value="clear" className={BUTTON_OUTLINE}>
+                Clear
+              </button>
+            ) : null}
+          </div>
+        </form>
+        <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
+          Likely spam keeps it in the inbox with a badge. Spam hides it from the inbox and lists it under the Spam
+          chip. Not spam records that it is real. Nothing is sent, deleted or texted, and every change can be undone.
+          Mark spam rather than deleting it, so the spam report can count it.
+        </p>
+        {verdictHistory.length > 0 ? (
+          <details className="mt-3">
+            <summary className="cursor-pointer text-xs font-medium text-slate-600 dark:text-slate-300">
+              Verdict history ({verdictHistory.length})
+            </summary>
+            <ol className="mt-2 space-y-1 text-xs text-slate-600 dark:text-slate-300">
+              {verdictHistory.map((e) => (
+                <li key={e.id}>
+                  <time dateTime={e.createdAt.toISOString()}>{e.createdAt.toLocaleString()}</time>:{" "}
+                  {e.verdict ? verdictLabel(e.verdict) : "Cleared"} (was {verdictLabel(e.previousVerdict)}),{" "}
+                  <span className="font-mono">{e.actor}</span>, {e.source}
+                  {e.reason ? <>: {e.reason}</> : null}
+                </li>
+              ))}
+            </ol>
+          </details>
+        ) : null}
       </section>
 
       <section aria-label="Payload" className="rounded-md border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">

@@ -100,10 +100,10 @@ export function doneKeyFor(action: TriageAction): DoneKey {
 
 /**
  * The page a form post returns to, with a one-line notice ("Archived 3.") the list
- * shows once. `done` and `n` are not part of the saved view (lib/inbox-query.ts
+ * shows once. `done` is a DoneKey here or a verdict key from lib/spam.ts. `done` and `n` are not part of the saved view (lib/inbox-query.ts
  * ignores them), so they drop off the next link the operator clicks.
  */
-export function returnUrlWithNotice(returnTo: string, done: DoneKey, count: number): string {
+export function returnUrlWithNotice(returnTo: string, done: string, count: number): string {
   const url = new URL(returnTo, "https://inbox.invalid");
   url.searchParams.set("done", done);
   url.searchParams.set("n", String(count));
