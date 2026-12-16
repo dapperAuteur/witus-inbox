@@ -11,7 +11,7 @@
 # the production branch, handed to the script as STORAGE_DATABASE_URL_UNPOOLED, the first name
 # drizzle.config.ts reads. Set it once without the value appearing anywhere
 # (docs/deploy-vercel-neon.md, "Production migrations"):
-#   neon connection-string main --project-id <inbox project id> | gh secret set NEON_DIRECT_URL --repo dapperAuteur/witus-inbox
+#   neon connection-string main --project-id falling-voice-45190545 | gh secret set NEON_DIRECT_URL --repo dapperAuteur/witus-inbox
 # GitHub masks the value in every log line. The job fails closed when the secret is missing.
 #
 # Safe to run twice: drizzle applies only migrations newer than the newest row in
