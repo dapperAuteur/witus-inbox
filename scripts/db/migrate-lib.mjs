@@ -30,7 +30,11 @@ export function readJournal(migrationsFolder) {
   return JSON.parse(readFileSync(`${migrationsFolder}/meta/_journal.json`, 'utf8'));
 }
 
-/** Every migration in the repo, in journal order: { tag, idx, when, hash }. */
+/**
+ * Every migration in the repo, in journal order.
+ * @param {string} migrationsFolder
+ * @returns {{ tag: string, idx: number, when: number, hash: string }[]}
+ */
 export function repoMigrations(migrationsFolder) {
   const journal = readJournal(migrationsFolder);
   const files = readMigrationFiles({ migrationsFolder });
@@ -42,7 +46,11 @@ export function repoMigrations(migrationsFolder) {
   }));
 }
 
-/** The ledger row for 0000, exactly as drizzle's migrate() would insert it. */
+/**
+ * The ledger row for 0000, exactly as drizzle's migrate() would insert it.
+ * @param {string} migrationsFolder
+ * @returns {{ tag: string, hash: string, created_at: number }}
+ */
 export function baselineRow(migrationsFolder) {
   const [first] = repoMigrations(migrationsFolder);
   if (!first) throw new Error('db/migrations has no migrations: nothing to baseline.');
@@ -52,7 +60,10 @@ export function baselineRow(migrationsFolder) {
 
 /**
  * Which repo migrations are applied, by drizzle's own rule: applied when its `when` is not newer
- * than the newest created_at in the ledger. ledgerRows: [{ id, hash, created_at }].
+ * than the newest created_at in the ledger. pg returns created_at (bigint) as a string.
+ * @param {{ tag: string, idx: number, when: number, hash: string }[]} migrations
+ * @param {{ id: number, hash: string, created_at: string | number }[]} ledgerRows
+ * @returns {{ tag: string, idx: number, when: number, hash: string, applied: boolean, recorded: boolean }[]}
  */
 export function planStatus(migrations, ledgerRows) {
   const newest = ledgerRows.reduce((max, r) => Math.max(max, Number(r.created_at)), -Infinity);

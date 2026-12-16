@@ -39,6 +39,8 @@ npm run db:push       # apply schema to your Neon branch
 npm run dev           # http://localhost:3000
 ```
 
+Changing `db/schema.ts`? Run `npm run db:generate -- --name <what-changed>` and commit the new file in `db/migrations/` (and its `meta/`) with the change. Production applies it after the merge; `db:push` is for your own branch only. See [`docs/deploy-vercel-neon.md`](./docs/deploy-vercel-neon.md#production-migrations).
+
 Sign in with `ADMIN_EMAIL`. The magic-link email goes through Mailgun SMTP if configured, or falls back to a dev log if `EMAIL_SERVER` is unset (set `EMAIL_SERVER=smtp://nobody:none@localhost:25` to satisfy the Zod schema without sending real mail).
 
 ## Smoke-testing the webhook contract
