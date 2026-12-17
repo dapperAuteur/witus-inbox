@@ -60,16 +60,18 @@ The Vercel + Neon Marketplace integration provisions a Postgres database and aut
 vercel env pull .env.preview.local --environment=preview
 # Push the schema to the preview branch:
 set -a; source .env.preview.local; set +a
-npm run db:push     # drizzle-kit creates 7 tables + 4 enums
+npm run db:push     # drizzle-kit creates 8 tables + 6 enums
 ```
 
-Repeat for production:
+For production, build the schema from the migration files instead, so the database gets the ledger (`drizzle.__drizzle_migrations`) that every later migration needs. Never `db:push` to production (see [Production migrations](#production-migrations)):
 
 ```bash
 vercel env pull .env.production.local --environment=production
 set -a; source .env.production.local; set +a
-npm run db:push
+npm run db:migrate   # runs db/migrations/0000_baseline.sql and later files; a second run changes nothing
 ```
+
+Once the repository secret `NEON_DIRECT_URL` is set, the **Migrate production database** workflow does this for you on every merge that adds a migration.
 
 Without this step, the first sign-in attempt will 500 (NextAuth's adapter `getUserByEmail` query fails on a missing `user` table).
 
@@ -218,9 +220,64 @@ Expect `200 {"ok":true,"id":"<uuid>"}`. Then sign in at `https://inbox.your-doma
 - **Rotate `NEXTAUTH_SECRET`:** invalidates every active session in that environment. Pick a low-traffic window. Recommend every 90 days.
 - **Deal with Spam-routing of sign-in emails:** mark the first one "Not spam" on each operator account. Subsequent magic links from the same sender + recipient pair land in Inbox.
 
-### Schema changes (production)
+### Production migrations
 
-This repo has no migration files yet: `npm run db:push` (drizzle-kit push) compares `db/schema.ts` with the database and runs the difference. It is **run by hand, not from CI**, on purpose: push can drop a column that was removed from the schema without asking, so it needs a person reading the statements first. Moving to generated migrations (a baseline `0000`, then a merge-to-main workflow) is backlog item P3 in the witus repo's `plans/future/post-deploy-automation-backlog-2026-10-28.md`.
+Since 2026-12-16 every schema change ships as a generated migration file, and a workflow applies it after the merge. Production was built with `drizzle-kit push` before that, so it needs a one-time **baseline** (below) before the workflow can run.
+
+**The rule from now on.** Change `db/schema.ts`, then generate the migration and commit it with the change:
+
+```bash
+npm run db:generate -- --name <what-changed>   # writes db/migrations/NNNN_<what-changed>.sql and meta/
+```
+
+`drizzle.config.ts` insists on a connection string even though `generate` never connects; if your shell and `.env.local` have none, prefix the command with `STORAGE_DATABASE_URL_UNPOOLED=postgresql://unused@localhost/unused`. Read the SQL before you commit: no `DROP` unless you meant one, and keep it additive (a new table, a new nullable column), because Vercel deploys the same push while the workflow runs, and the old code must keep working on the new schema. **Never run `npm run db:push` against production**: it changes the database without a row in the ledger, the next migration then collides with what push made, and push can drop a column without asking. `db:push` stays for a throwaway local or preview branch.
+
+**What runs.** `.github/workflows/migrate-production.yml` runs `scripts/db/migrate.mjs` on every push to `main` that changes `db/migrations/**`, the script, or `drizzle.config.ts`, and on demand: GitHub, **Actions**, **Migrate production database**, **Run workflow**, pick a **mode**:
+
+| Mode | What it does |
+|---|---|
+| `migrate` (default; every push) | Applies the migrations newer than the newest ledger row, in one transaction. Refuses a database that has tables but no ledger rows (production before its baseline). |
+| `status` | Lists each migration as applied or pending and changes nothing. Before the baseline it also checks production against `0000`'s snapshot. |
+| `baseline` | Once. Records `0000_baseline` in `drizzle.__drizzle_migrations` without running its SQL. Refuses if the ledger has rows, if `public` has no tables (run `migrate` then), or if production differs from `0000`'s snapshot in a table, column, column type, NOT NULL or enum value. |
+
+The run summary (the job's **Summary** tab) repeats the output. The baseline row is the row drizzle itself would have written: `hash` is the sha256 of `db/migrations/0000_baseline.sql` as read by drizzle-orm's `readMigrationFiles`, and `created_at` is that entry's `when` in `db/migrations/meta/_journal.json` (1797421198674). `__tests__/db-migrate-baseline.test.ts` checks both against drizzle's own function.
+
+**The secret.** One repository secret, `NEON_DIRECT_URL`: the **direct** (unpooled) connection string of the production branch. Set it once without the value appearing on screen (`neon connection-string` prints the direct string unless you add `--pooled`; `gh secret set` reads the pipe):
+
+```bash
+neon connection-string main --project-id falling-voice-45190545 | gh secret set NEON_DIRECT_URL --repo dapperAuteur/witus-inbox
+```
+
+`falling-voice-45190545` is the Inbox project id in the Neon project list the witus repo exported on 2026-10-20 (witus `plans/user-tasks/114-neon-autoscaling-before-2026-10-20.tsv`), and `main` is the production branch step 3 sets up. Check both in the Neon console before you run it: the project named for Inbox, and the branch marked as the default. If `neon` is signed in to another organization the command fails and sets nothing; run `neon projects list` to see which projects it can reach.
+
+**The baseline, once.**
+
+1. Run the workflow with mode `status`. Expected: `Before: 0 row(s) in drizzle.__drizzle_migrations (table absent), 8 table(s) in public, 1 migration(s) in the repo.` (more tables if production has some the schema does not know), then `pending  0000_baseline`, then `Baseline check against 0000's snapshot: 0 problem(s), N warning(s).` Warnings do not block (a named constraint the database lacks, a table the schema does not know); read them. A **problem** means production and `db/schema.ts` differ; stop and find out why before going on (usually a by-hand change below that was never run).
+2. Run it with mode `baseline`. Expected: the same check, then `Recorded 0000_baseline as applied without running it: hash <64 hex characters>, created_at 1797421198674.`
+3. Run it with mode `status` again. Expected: `applied  0000_baseline  (when 1797421198674, ledger row matches its hash)` and nothing pending.
+
+The push that merges the baseline itself runs mode `migrate` and **fails** with `... no rows in drizzle.__drizzle_migrations. Refusing to run 0000 ...` if the baseline has not been recorded yet. That red run is the guard doing its job; do steps 1 to 3 and the next push runs green.
+
+**By hand from the laptop (the fallback).** Same script, same guards. The string lives only in this shell, never in a file or on screen:
+
+```bash
+cd /Users/bam/Code_NOiCloud/ai-builds/claude/witus-inbox
+git switch main && git pull --ff-only
+read -rs STORAGE_DATABASE_URL_UNPOOLED && export STORAGE_DATABASE_URL_UNPOOLED
+#   paste the direct string, press Enter (nothing is shown). Get it from the Neon console:
+#   the Inbox project, branch main, Connect, connection pooling off, copy. Or put it on the
+#   clipboard without printing it: neon connection-string main --project-id falling-voice-45190545 | pbcopy
+npm run db:migrate:status                 # same output as mode status
+node scripts/db/migrate.mjs baseline      # once, only if status says so
+npm run db:migrate                        # apply pending migrations
+unset STORAGE_DATABASE_URL_UNPOOLED
+```
+
+The script never loads `.env.local`, so it targets only the string in that shell, and it never prints a connection string. Expected output is the same as the workflow's, line for line. A run with nothing pending prints `Applied 0 migration(s)`.
+
+### Schema changes before 2026-12-16 (by hand; history)
+
+Kept for the record and for backing a change out. Before the baseline above, `npm run db:push` (drizzle-kit push) compared `db/schema.ts` with the database and ran the difference, **by hand, not from CI**, because push can drop a column that was removed from the schema without asking. Do not use this route for new changes: use [Production migrations](#production-migrations).
 
 **Order: push the schema first, then merge.** Keep schema changes additive (a new nullable column, a new table) so the code already on production keeps working on the new schema; then the merge's deploy finds the column waiting and nothing answers 500 in between.
 
@@ -288,7 +345,7 @@ Check it read-only afterwards: `select count(*) from submission where spam_verdi
 
 **To back it out:** revert the merge first and let that deploy finish (the branch's pages read these columns), then drop in the reverse order: `DROP TABLE IF EXISTS "spam_verdict_event"; ALTER TABLE "submission" DROP COLUMN IF EXISTS "spam_verdict_at", DROP COLUMN IF EXISTS "spam_verdict_by", DROP COLUMN IF EXISTS "spam_verdict";` then `DROP TYPE IF EXISTS "public"."spam_verdict_source"; DROP TYPE IF EXISTS "public"."spam_verdict";`. That discards every verdict and its history, so export them first if they matter (`\copy (select * from spam_verdict_event) to 'events.csv' csv header`).
 
-**Why no migrate workflow for this change:** the post-deploy automation rule wants a merge-to-main workflow for every migration, but this repo has no migration history. A workflow that ran `drizzle-kit push` unattended could drop a column, and generated migrations need a baseline `0000` that matches production first (backlog item P3 above). Until that baseline lands, schema changes stay manual and are written up here.
+**Why no migrate workflow for this change (superseded 2026-12-16 by [Production migrations](#production-migrations)):** the post-deploy automation rule wants a merge-to-main workflow for every migration, but this repo had no migration history then. A workflow that ran `drizzle-kit push` unattended could drop a column, and generated migrations need a baseline `0000` that matches production first (backlog item P3 above). Until that baseline lands, schema changes stay manual and are written up here.
 
 ---
 
