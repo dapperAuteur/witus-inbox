@@ -76,6 +76,8 @@ You'll need at least:
   ```
   INGEST_SOURCES=[{"slug":"my-landing-page","hmac_secret":"<openssl rand -hex 32>"}]
   ```
+  To add a product later without pasting the whole list again, put it in `INGEST_SOURCES_EXTRA` (same shape).
+  A slug already in `INGEST_SOURCES` keeps its secret there; the repeat in the extra list is ignored and logged.
 
 For real outbound email (sign-in magic links plus replies), you'll also need a Mailgun account with a verified sending domain. Without one, the `EmailProvider` will throw at sign-in and `lib/mailgun.ts` will dev-log replies instead of sending.
 
