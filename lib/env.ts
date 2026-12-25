@@ -35,6 +35,8 @@ const EnvSchema = z.object({
     .email()
     .default("bvc.witus.submissions@witus.online"),
   INGEST_SOURCES: z.string().optional(),
+  // Same shape; adds slugs without rewriting INGEST_SOURCES (lib/ingest-sources-parse.ts).
+  INGEST_SOURCES_EXTRA: z.string().optional(),
   MOBILE_TEXT_ALERTS_API_KEY: z.string().optional(),
   MOBILE_TEXT_ALERTS_RECIPIENTS: z.string().optional(),
   // WitUS Triage Agent auto-trigger. Both optional: when either is unset the

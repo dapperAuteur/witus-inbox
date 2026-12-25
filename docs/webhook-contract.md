@@ -34,7 +34,7 @@ X-Witus-Signature: sha256=2b1c…d4f0
 | `X-Witus-Timestamp` | yes | unix seconds (integer string) | Used in the signature input and the replay-window check. |
 | `X-Witus-Signature` | yes | `sha256=<hex>` (64 hex chars after the prefix) | HMAC-SHA256, see below. The `sha256=` prefix is canonical; the receiver also accepts the bare hex form for compatibility. |
 
-Any of: missing header, malformed timestamp, slug not in `INGEST_SOURCES`, signature mismatch, or timestamp older than 5 minutes returns **HTTP 401, body `{"ok":false}`**. The receiver does not distinguish failure modes in the response (no leakage); look at the receiver's server logs for the specific `[ingest]` log line.
+Any of: missing header, malformed timestamp, slug not in `INGEST_SOURCES` or `INGEST_SOURCES_EXTRA`, signature mismatch, or timestamp older than 5 minutes returns **HTTP 401, body `{"ok":false}`**. The receiver does not distinguish failure modes in the response (no leakage); look at the receiver's server logs for the specific `[ingest]` log line.
 
 ## Payload (Zod schema)
 
